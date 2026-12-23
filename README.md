@@ -55,7 +55,8 @@ of arguments, command output and this file. Restrict write access to your accoun
     "allow_send": false
   },
   "calendar": {
-    "command": ["/opt/bin/calendar-stdio"]
+    "command": ["/opt/bin/calendar-stdio"],
+    "allow_write": false
   },
   "telegram": {
     "command": ["/opt/bin/chat"],
@@ -83,6 +84,51 @@ of arguments, command output and this file. Restrict write access to your accoun
   The launcher accepts `find NAME` or `send PEER` with the message on stdin.
   It prints a JSON object with `success: true` and an `output` array for find or
   an `output` object with an integer `id` for send.
+
+## Create and edit events and tasks
+
+Set `allow_write` to JSON `true` in the `calendar` section to enable both. The backend
+must allow writes too. Use `calendar list` or `tasks list` to find a writable calendar
+that accepts events (`VEVENT`) or tasks (`VTODO`). Copy its `url` into `calendarUrl`.
+
+Each write reads one JSON object from stdin. For example, save these objects as
+`event.json` and `task.json`, replacing the example URLs.
+
+```json
+{"calendarUrl":"https://example.org/work/","summary":"Review","start":"2027-02-01T10:00:00Z","end":"2027-02-01T11:00:00Z"}
+```
+
+```json
+{"calendarUrl":"https://example.org/work/","summary":"Prepare notes","due":"2027-01-31"}
+```
+
+```sh
+calendar create < event.json
+tasks create < task.json
+calendar get "https://example.org/work/event.ics"
+tasks get "https://example.org/work/task.ics"
+```
+
+Use the item URL returned by create or search for `get`. To edit, copy the item's
+`url` and strong `etag` from the version you read, including the quotes inside the
+etag. Add only the fields you want to change. For example, save this as `patch.json`
+and run `tasks edit < patch.json`. Use `calendar edit < patch.json` for an event.
+
+```json
+{"url":"https://example.org/work/task.ics","etag":"\"revision-1\"","summary":"Prepare slides"}
+```
+
+Both accept `summary`, `description`, `start`, `categories`, `alarms` and `rrule`.
+Creates require `summary` and may supply a `uid`. Events also accept `location` and `end`.
+New events need a start. Timed events need an end too. An all-day event uses a date
+like `2027-02-01` and defaults to one day. Its end date is exclusive.
+Tasks also accept `due`, `priority`, `status`, `percentComplete`, `parent` and `sortOrder`.
+Completing a repeating task can move it to its next due date. Supplying `alarms`
+replaces all reminders. See the [backend field guide](https://github.com/spy4x/caldav-mcp/blob/main/docs/features.md).
+
+A stale etag prevents an overwrite. If a write fails or the result is uncertain, check
+the item with `get` or search before trying again. Creating twice can make a duplicate.
+Review intervening changes before editing with a fresh etag. The CLI never retries a write.
 
 ## Delivery and trust
 

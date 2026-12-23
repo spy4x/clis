@@ -38,7 +38,10 @@ else:
     print('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}', flush=True)
     req = json.loads(input())
     assert req["method"] == "tools/call"
-    assert req["params"] == {"name":"query_todos", "arguments":{}}
+    if req["params"]["name"] in ("create_todo", "update_event"):
+        Path("request").write_text(json.dumps(req["params"]))
+    else:
+        assert req["params"] == {"name":"query_todos", "arguments":{}}
     if mode == "rpc_error":
         print(json.dumps({"jsonrpc":"2.0","id":req["id"],
                           "error":{"code":-1,"message":"private error"}}), flush=True)
@@ -137,3 +140,29 @@ class CliTests(unittest.TestCase):
             else:
                 self.assertNotIn(status, message)
                 self.assertNotIn("HTTP", message)
+
+    def test_create_requires_boolean_opt_in_before_launch(self):
+        task = '{"calendarUrl":"https://example.org/work/","summary":"Prepare"}'
+        for options in ({}, {"allow_write": "true"}, {"allow_write": 1}, {"allow_write": False}):
+            self.configure("drop", **options)
+            message = self.invoke("create", name="tasks", text=task, fail=True)
+            self.assertIn("allow_write", message)
+        self.assertFalse((self.home / "calls").exists())
+
+    def test_write_uses_shared_calendar_config_and_checks_receipt(self):
+        task = {"calendarUrl": "https://example.org/work/", "summary": "Prepare"}
+        receipt = {"url": "https://example.org/work/1.ics", "etag": '"new"', "uid": "1"}
+        self.configure(json.dumps({"structuredContent": receipt}), allow_write=True)
+        result = self.invoke("create", name="tasks", text=json.dumps(task))
+        self.assertEqual(json.loads(result), receipt)
+        expected = {"name": "create_todo", "arguments": task}
+        self.assertEqual(json.loads((self.home / "request").read_text()), expected)
+
+    def test_uncertain_write_prompts_recheck_without_retry_or_server_text(self):
+        event = {"url": "https://example.org/work/1.ics", "etag": '"old"', "summary": "Review"}
+        for mode in ("drop", "rpc_error", '{"structuredContent":{"error":"private"}}',
+                     '{"isError":true,"content":[{"type":"text","text":"private"}]}'):
+            self.configure(mode, allow_write=True)
+            result = self.invoke("calendar", "edit", text=json.dumps(event), fail=True)
+            self.assertIn("check", result.lower())
+        self.assertEqual(len((self.home / "calls").read_text().splitlines()), 4)
