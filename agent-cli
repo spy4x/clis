@@ -151,7 +151,7 @@ def main():
         import mail_commands
         return mail_commands.run(args, config, call)
     import planning
-    return planning.run(command, args, call)
+    return planning.run(command, args, call, allow_write=config.get("allow_write"))
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import json
 import os
 import time
 import unittest
@@ -81,3 +82,79 @@ class PlanningTests(unittest.TestCase):
         with redirect_stderr(StringIO()) as err, self.assertRaises(SystemExit):
             run("calendar", ["search", "private", "diagnostic"], self.call)
         self.assertNotIn("diagnostic", err.getvalue())
+
+
+class PlanningWriteTests(unittest.TestCase):
+    calendar = "https://example.org/work/"
+    item = {"url": calendar + "1.ics", "etag": '"old"'}
+    receipt = {"url": item["url"], "etag": '"new"'}
+
+    def setUp(self):
+        self.call = Mock(return_value=self.receipt)
+
+    def write(self, command, action, data):
+        body = data if isinstance(data, str) else json.dumps(data)
+        with patch("sys.stdin", StringIO(body)):
+            return run(command, [action], self.call, allow_write=True)
+
+    def test_list_and_get_need_no_write_access(self):
+        for command, target in [("calendar", "get_event"), ("tasks", "get_todo")]:
+            run(command, ["list"], self.call)
+            self.call.assert_called_once_with("list_calendars")
+            self.call.reset_mock()
+            run(command, ["get", self.item["url"]], self.call)
+            self.call.assert_called_once_with(target, url=self.item["url"])
+            self.call.reset_mock()
+
+    def test_create_all_day_and_timed_events(self):
+        daily = dict(calendarUrl=self.calendar, summary="Break", start="2027-02-01")
+        timed = dict(daily, start="2027-02-01T10:00:00Z", end="2027-02-01T11:00:00Z")
+        for event in (daily, timed):
+            self.assertEqual(self.write("calendar", "create", event), self.receipt)
+            self.call.assert_called_once_with("create_event", **event)
+            self.call.reset_mock()
+
+    def test_edit_passes_exact_saved_etag_and_only_requested_changes(self):
+        for command, target, change in [
+            ("calendar", "update_event", {"location": None, "alarms": [{"before": "PT5M"}]}),
+            ("tasks", "update_todo", {"status": "COMPLETED", "priority": 2}),
+        ]:
+            edit = {**self.item, **change}
+            self.assertEqual(self.write(command, "edit", edit), self.receipt)
+            self.call.assert_called_once_with(target, **edit)
+            self.call.reset_mock()
+
+    def test_no_edit_without_one_saved_strong_etag_and_a_patch(self):
+        for etag in (None, "", "*", "old", 'W/"old"', '"a","b"', '"a\nb"', 1):
+            with self.subTest(etag=etag), self.assertRaises(ValueError):
+                self.write("tasks", "edit", dict(self.item, etag=etag, due=None))
+        with self.assertRaises(ValueError):
+            self.write("calendar", "edit", self.item)
+        self.call.assert_not_called()
+
+    def test_reject_invalid_or_ambiguous_inputs_before_launch(self):
+        basic = dict(calendarUrl=self.calendar, summary="Lunch")
+        for command, action, data in [
+            ("tasks", "create", "[]"), ("tasks", "create", "private"),
+            ("tasks", "create", '{"calendarUrl":"a","summary":"one","summary":"two"}'),
+            ("calendar", "create", basic),
+            ("calendar", "create", dict(basic, start="2027-02-01T10:00:00Z")),
+            ("tasks", "create", {"summary": "Lunch"}),
+            ("tasks", "create", dict(basic, summary=" ")),
+            ("tasks", "create", dict(basic, location="Office")),
+            ("tasks", "create", dict(basic, alarms=[{"before": "PT5M", "extra": 1}])),
+            ("tasks", "edit", dict(self.item, uid="new")),
+            ("tasks", "edit", dict(self.item, tool="delete_todo")),
+            ("calendar", "edit", dict(self.item, due=None)),
+            ("calendar", "edit", dict(self.item, url="", summary="New")),
+            ("calendar", "edit", dict(self.item, start=None)),
+        ]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.write(command, action, data)
+        self.call.assert_not_called()
+
+    def test_bad_receipt_cannot_confirm_a_write(self):
+        for result in [dict(self.item, url=" "), dict(self.item, etag=False)]:
+            self.call.return_value = result
+            with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                self.write("tasks", "edit", dict(self.item, summary="New"))
