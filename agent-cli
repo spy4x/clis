@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""One-shot commands for local, trusted launchers on POSIX systems."""
+
+from contextlib import contextmanager, suppress
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+
+
+COMMANDS = ("email", "calendar", "tasks", "telegram")
+HELP = "Usage: agent-cli {email,calendar,tasks,telegram} --help"
+TELEGRAM_HELP = "Usage: telegram find NAME | telegram send PEER < message"
+
+
+def settings(command):
+    path = Path.home() / ".config/clis/config.json"
+    try:
+        config = json.loads(path.read_text())["calendar" if command == "tasks" else command]
+        argv = config["command"]
+        if (isinstance(argv, list) and argv and all(isinstance(arg, str) and "\0" not in arg
+                                                   for arg in argv) and os.path.isabs(argv[0])):
+            return config
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    raise ValueError("Configure an absolute launcher in ~/.config/clis/config.json")
+
+
+def expired(*_):
+    raise TimeoutError
+
+
+@contextmanager
+def launcher(argv):
+    """Bound the whole exchange, including writes, and give launchers time to clean up on EOF."""
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as child:
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(30)
+        try:
+            yield child
+        finally:
+            signal.alarm(1)
+            try:
+                with suppress(BrokenPipeError, TimeoutError):
+                    child.stdin.close()
+                    child.wait()
+            finally:
+                signal.alarm(0)
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+
+
+def request(child, method, params=None, number=None):
+    message = {"jsonrpc": "2.0", "method": method}
+    if number is not None:
+        message.update(id=number, params=params)
+    child.stdin.write(json.dumps(message).encode() + b"\n")
+    child.stdin.flush()
+    if number is None:
+        return
+    for line in child.stdout:
+        reply = json.loads(line)
+        if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0":
+            break
+        if "method" in reply and "id" not in reply:
+            continue
+        if reply.get("id") == number and "error" not in reply and isinstance(reply.get("result"), dict):
+            return reply["result"]
+        break
+    raise RuntimeError
+
+
+def tool(config, name, **arguments):
+    """Call a known MCP tool directly without fetching tool descriptions."""
+    with launcher(config["command"]) as child:
+        request(child, "initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "agent-cli", "version": "1"},
+        }, 1)
+        request(child, "notifications/initialized")
+        result = request(child, "tools/call", {"name": name, "arguments": arguments}, 2)
+    if result.get("isError"):
+        match result.get("content"):
+            case [{"type": "text", "text": str(text)}]:
+                match json.loads(text):
+                    case {"code": "Server", "error": str(message)}:
+                        status = re.fullmatch(r"unexpected status ([45][0-9]{2})", message)
+                        if status:
+                            raise ValueError(f"Upstream server returned HTTP {status[1]}")
+        raise RuntimeError
+    if "structuredContent" in result:
+        return result["structuredContent"]
+    text = "\n".join(part["text"] for part in result["content"] if part["type"] == "text")
+    if not text:
+        raise RuntimeError
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def telegram(args, config):
+    if not args or args in (["--help"], ["-h"]):
+        print(TELEGRAM_HELP)
+        sys.exit(0)
+    if len(args) != 2 or args[0] not in ("find", "send") or not args[1].strip() or args[1].startswith("--"):
+        raise ValueError(TELEGRAM_HELP)
+    data = b""
+    if args[0] == "send":
+        if config.get("allow_send") is not True:
+            raise ValueError("Telegram sending is disabled")
+        data = sys.stdin.buffer.read()
+        if not data.strip():
+            raise ValueError("Provide a message on stdin")
+    with launcher(config["command"] + args) as child:
+        stdout, _ = child.communicate(data)
+        result = json.loads(stdout)
+        if child.returncode or not isinstance(result, dict) or result.get("success") is not True:
+            raise RuntimeError
+        output = result["output"]
+        if args[0] == "find":
+            if not isinstance(output, list):
+                raise RuntimeError
+        elif not isinstance(output, dict) or type(output.get("id")) is not int:
+            raise RuntimeError
+        return output
+
+
+def main():
+    command = Path(sys.argv[0]).name
+    args = sys.argv[1:]
+    if command == "agent-cli":
+        if not args or args in (["--help"], ["-h"]):
+            print(HELP)
+            sys.exit(0)
+        command = args.pop(0)
+    if command not in COMMANDS:
+        raise ValueError(HELP)
+    config = {} if not args or "--help" in args or "-h" in args else settings(command)
+
+    def call(tool_name, **kwargs):
+        return tool(config, tool_name, **kwargs)
+
+    if command == "telegram":
+        return telegram(args, config)
+    if command == "email":
+        import mail_commands
+        return mail_commands.run(args, config, call)
+    import planning
+    return planning.run(command, args, call)
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), ensure_ascii=False, separators=(",", ":")))
+    except (Exception, KeyboardInterrupt) as error:
+        message = str(error) if type(error) is ValueError else "Launcher failed or returned invalid data"
+        if isinstance(error, TimeoutError):
+            message = "Launcher timed out"
+        index = 2 if Path(sys.argv[0]).name == "agent-cli" else 1
+        if sys.argv[index:index + 1] in (["send"], ["reply"]) and "retrying" not in message:
+            message += ". Check sent messages before retrying"
+        sys.exit(json.dumps({"error": message}))
