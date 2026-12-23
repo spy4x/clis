@@ -110,3 +110,31 @@ class MailTests(unittest.TestCase):
         with self.assertRaises(ValueError) as raised:
             run(["reply", "42", "--bad", "Private"], self.config, Mock())
         self.assertNotIn("Private", str(raised.exception))
+
+    def test_reply_preserves_unicode_subject(self):
+        self.source["subject"] = "Re: Lunch\u00a0invitation 👩\u200d🍳"
+        server = Mock(side_effect=[{"emails": [self.source]}, self.sent])
+        run(self.reply, self.config, server)
+        self.assertEqual(server.call_args.kwargs["subject"], self.source["subject"])
+
+    def test_reject_header_controls_and_line_separators(self):
+        server = Mock()
+        for char in ("\r", "\n", "\x00", "\x7f", "\x85", "\u2028", "\u2029"):
+            with self.subTest(char=char), self.assertRaises(ValueError):
+                run(self.send[:-1] + ["Lunch" + char + "invitation"], self.config, server)
+        server.assert_not_called()
+
+    def test_accept_receipt_with_message_id(self):
+        receipt = self.sent + ". Message-Id: <123@example.com>"
+        server = Mock(return_value={"result": receipt})
+        self.assertEqual(run(self.send, self.config, server), receipt)
+
+    def test_reject_missing_wrong_or_extra_receipt_recipient(self):
+        for receipt in ["Email sent successfully to ", "Email sent successfully to eve@example.com",
+                        self.sent + ".org", self.sent + ", eve@example.com",
+                        self.sent + ". Message-Id: ", self.sent + ". Message-Id: <a@b>\nerror"]:
+            self.stdin.seek(0)
+            server = Mock(return_value=receipt)
+            with self.subTest(receipt=receipt), self.assertRaisesRegex(ValueError, "before retrying"):
+                run(self.send, self.config, server)
+            server.assert_called_once()

@@ -76,3 +76,8 @@ class PlanningTests(unittest.TestCase):
             ):
                 run(command, args, self.call)
         self.call.assert_not_called()
+
+    def test_bad_search_never_echoes_private_terms(self):
+        with redirect_stderr(StringIO()) as err, self.assertRaises(SystemExit):
+            run("calendar", ["search", "private", "diagnostic"], self.call)
+        self.assertNotIn("diagnostic", err.getvalue())

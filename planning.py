@@ -4,9 +4,14 @@ import argparse
 from datetime import datetime, time, timedelta
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error("Invalid arguments. See --help.")
+
+
 def run(command: str, args: list[str], call):
     """Resolve one read-only command, keeping local midnight across clock changes."""
-    parser = argparse.ArgumentParser(prog=command)
+    parser = Parser(prog=command)
     actions = parser.add_subparsers(dest="action", required=True)
     if command == "calendar":
         actions.add_parser("today", help="Show today's events")

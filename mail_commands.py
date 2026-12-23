@@ -13,8 +13,11 @@ class Parser(argparse.ArgumentParser):
         raise ValueError(f"Invalid arguments. See {self.prog} --help.")
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def _line(value):
-    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+    if not isinstance(value, str) or not value.strip() or _CONTROL.search(value):
         raise ValueError("Expected a nonempty single line.")
     return value
 
@@ -109,6 +112,8 @@ def run(args: list[str], config: dict, call):
                   body=body, **thread)
     if isinstance(result, dict):
         result = result.get("result")
-    if not isinstance(result, str) or not result.startswith("Email sent successfully to "):
+    expected = re.escape("Email sent successfully to " + options.to)
+    receipt = expected + r"(?:\. Message-Id: <[^<>@\s]+@[^<>@\s]+>)?"
+    if not isinstance(result, str) or _CONTROL.search(result) or not re.fullmatch(receipt, result):
         raise ValueError("Delivery uncertain. Check sent mail before retrying.")
     return result
