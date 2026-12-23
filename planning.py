@@ -62,7 +62,9 @@ def write(kind, action, call):
 
     try:
         result = call(f"{'create' if create else 'update'}_{kind}", **data)
-        if not isinstance(result["url"], str) or not result["url"] or "etag" not in result:
+        if not isinstance(result["url"], str) or not result["url"].strip():
+            raise RuntimeError
+        if result["etag"] is not None and not isinstance(result["etag"], str):
             raise RuntimeError
         return result
     except (Exception, KeyboardInterrupt):

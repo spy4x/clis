@@ -152,3 +152,9 @@ class PlanningWriteTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 self.write(command, action, data)
         self.call.assert_not_called()
+
+    def test_bad_receipt_cannot_confirm_a_write(self):
+        for result in [dict(self.item, url=" "), dict(self.item, etag=False)]:
+            self.call.return_value = result
+            with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                self.write("tasks", "edit", dict(self.item, summary="New"))
