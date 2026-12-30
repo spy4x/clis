@@ -60,7 +60,8 @@ def _accounts(config):
 
 
 def run(args: list[str], config: dict, call):
-    parser = Parser(prog="email", description="Search, read and send plain-text mail.")
+    parser = Parser(prog="email", description="Search, read and send plain-text mail.",
+                    epilog="Every command takes --account NAME to open another configured mailbox.")
     commands = parser.add_subparsers(dest="command", required=True)
     search = commands.add_parser("search", help="Search headers and body or list recent mail.")
     search.add_argument("query", nargs="?")

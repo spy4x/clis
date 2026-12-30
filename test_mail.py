@@ -135,11 +135,13 @@ class MailTests(unittest.TestCase):
                 run(args + ["--account", "Private"], self.config, server)
             self.assertIn("side, work", str(raised.exception))
             self.assertNotIn("Private", str(raised.exception))
+        with self.assertRaisesRegex(ValueError, "Unknown account"):
+            run(self.send + ["--account", ""], self.config, server)
         server.assert_not_called()
 
     def test_refuse_invalid_accounts_config(self):
         server = Mock()
-        for accounts in [["side"], {"side": True}, {"work": {"allow_send": False}}, {"a\nb": {}}]:
+        for accounts in [["side"], {"side": True}, {"work": {"allow_send": False}}, {"a\nb": {}}, {" ": {}}]:
             self.config["accounts"] = accounts
             with self.subTest(accounts=accounts), self.assertRaisesRegex(ValueError, "config.json"):
                 run(self.send, self.config, server)

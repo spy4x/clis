@@ -56,7 +56,7 @@ of arguments, command output and this file. Restrict write access to your accoun
     "account": "personal",
     "allow_send": false,
     "accounts": {
-      "work": { "allow_send": true }
+      "work": { "allow_send": false }
     }
   },
   "calendar": {
