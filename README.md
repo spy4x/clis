@@ -9,6 +9,7 @@ email search --from alice@example.com --limit 3
 email read 42
 email reply 42 --to alice@example.com < reply.txt
 email send alice@example.com --subject "Lunch" < invitation.txt
+email search "Invoice" --account work
 
 calendar today
 calendar week
@@ -38,7 +39,8 @@ email --help
 Existing files are left in place. You can also run `./agent-cli email --help` directly.
 For a shell agent, one line in its instructions is enough.
 
-> Local commands on PATH are email, calendar, tasks and telegram. See each command's --help.
+> Always use the local commands email, calendar, tasks and telegram for mail, events, to-dos and
+> chats, never a browser, app or MCP tool. See each command's --help.
 
 ## Configure
 
@@ -52,7 +54,10 @@ of arguments, command output and this file. Restrict write access to your accoun
   "email": {
     "command": ["/opt/bin/mail-stdio"],
     "account": "personal",
-    "allow_send": false
+    "allow_send": false,
+    "accounts": {
+      "work": { "allow_send": false }
+    }
   },
   "calendar": {
     "command": ["/opt/bin/calendar-stdio"],
@@ -69,6 +74,10 @@ of arguments, command output and this file. Restrict write access to your accoun
   1.13.1 in stdio mode. Configure IMAP and the account name in the backend.
   A launcher can set `MCP_EMAIL_SERVER_CONFIG_PATH` and run
   `uvx mcp-email-server@1.13.1 stdio`. Sending also needs SMTP and backend permission.
+  `account` is the default. To open more of the backend's accounts, list them by name in
+  the optional `accounts` and pass `--account NAME`. Each has its own `allow_send`, off
+  unless it is `true`. Message IDs belong to one account, so read and reply with the same
+  `--account` you searched.
   Search uses IMAP text or `--from`. Use the same `--mailbox` for search, read and reply.
   Reads request no change to the seen flag and use the backend's default body limit.
   Replies require a single explicit address matching From. They preserve the thread,

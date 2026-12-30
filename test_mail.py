@@ -96,6 +96,57 @@ class MailTests(unittest.TestCase):
             run(self.send, self.config, server)
         server.assert_not_called()
 
+    def test_account_option_selects_mailbox_for_every_command(self):
+        self.config["accounts"] = {"side": {"allow_send": True}}
+        for args, replies in [(["search"], [{"emails": []}]),
+                              (["read", "42"], [{"emails": [self.source]}]),
+                              (self.reply, [{"emails": [self.source]}, self.sent]),
+                              (self.send, [self.sent])]:
+            self.stdin.seek(0)
+            server = Mock(side_effect=replies)
+            with self.subTest(args=args):
+                run(args + ["--account", "side"], self.config, server)
+                self.assertEqual([c.kwargs["account_name"] for c in server.call_args_list],
+                                 ["side"] * len(replies))
+
+    def test_default_account_can_be_named(self):
+        server = Mock(return_value=self.sent)
+        run(self.send + ["--account", "work"], self.config, server)
+        self.assertEqual(server.call_args.kwargs["account_name"], "work")
+
+    def test_sending_permission_belongs_to_each_account(self):
+        server = Mock()
+        for side in [{}, {"allow_send": False}, {"allow_send": "true"}]:
+            self.config["accounts"] = {"side": side}
+            for args in [self.send, self.reply]:
+                with self.subTest(side=side, args=args), self.assertRaisesRegex(ValueError, "disabled"):
+                    run(args + ["--account", "side"], self.config, server)
+        config = {"account": "work", "allow_send": False, "accounts": {"side": {"allow_send": True}}}
+        for args in [self.send, self.reply]:
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                run(args, config, server)
+        server.assert_not_called()
+
+    def test_unknown_account_lists_configured_names_without_calling_server(self):
+        self.config["accounts"] = {"side": {}}
+        server = Mock()
+        for args in [["search"], ["read", "42"], self.reply, self.send]:
+            with self.subTest(args=args), self.assertRaises(ValueError) as raised:
+                run(args + ["--account", "Private"], self.config, server)
+            self.assertIn("side, work", str(raised.exception))
+            self.assertNotIn("Private", str(raised.exception))
+        with self.assertRaisesRegex(ValueError, "Unknown account"):
+            run(self.send + ["--account", ""], self.config, server)
+        server.assert_not_called()
+
+    def test_refuse_invalid_accounts_config(self):
+        server = Mock()
+        for accounts in [["side"], {"side": True}, {"work": {"allow_send": False}}, {"a\nb": {}}, {" ": {}}]:
+            self.config["accounts"] = accounts
+            with self.subTest(accounts=accounts), self.assertRaisesRegex(ValueError, "config.json"):
+                run(self.send, self.config, server)
+        server.assert_not_called()
+
     def test_uncertain_send_is_never_retried(self):
         server = Mock(return_value="Email delivery [unknown]")
         with self.assertRaisesRegex(ValueError, "before retrying"):

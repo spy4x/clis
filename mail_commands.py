@@ -1,4 +1,4 @@
-"""Single-account email commands for mcp-email-server 1.13.1."""
+"""Email commands for mcp-email-server 1.13.1."""
 
 import argparse
 import re
@@ -47,8 +47,21 @@ def _thread(source, recipient):
     return dict(in_reply_to=parent, references=" ".join(ids))
 
 
+def _accounts(config):
+    """Map each account to its settings. The default keeps its own top-level allow_send."""
+    default_name = _line(config.get("account"))
+    extra = config.get("accounts", {})
+    if (not isinstance(extra, dict) or default_name in extra
+            or not all(name.strip() and not _CONTROL.search(name) and isinstance(value, dict)
+                       for name, value in extra.items())):
+        raise ValueError("Fix email.accounts in ~/.config/clis/config.json: map each extra account "
+                         "name to an object, without the default account.")
+    return default_name, {**extra, default_name: config}
+
+
 def run(args: list[str], config: dict, call):
-    parser = Parser(prog="email", description="Search, read and send plain-text mail.")
+    parser = Parser(prog="email", description="Search, read and send plain-text mail.",
+                    epilog="Every command takes --account NAME to open another configured mailbox.")
     commands = parser.add_subparsers(dest="command", required=True)
     search = commands.add_parser("search", help="Search headers and body or list recent mail.")
     search.add_argument("query", nargs="?")
@@ -57,6 +70,8 @@ def run(args: list[str], config: dict, call):
     read = commands.add_parser("read", help="Read a message without marking it seen.")
     reply = commands.add_parser("reply", help="Reply only to the sender with text from stdin.")
     send = commands.add_parser("send", help="Send text from stdin to one address.")
+    for command in (search, read, reply, send):
+        command.add_argument("--account", help="Configured account (default: the one in the config)")
     for command in (search, read, reply):
         command.add_argument("--mailbox", default="INBOX")
     for command in (read, reply):
@@ -66,7 +81,10 @@ def run(args: list[str], config: dict, call):
     send.add_argument("--subject", required=True)
     options = parser.parse_args(args)
 
-    account = _line(config.get("account"))
+    default_name, accounts = _accounts(config)
+    account = default_name if options.account is None else options.account
+    if account not in accounts:
+        raise ValueError("Unknown account. Configured: " + ", ".join(sorted(accounts)))
     if options.command == "search":
         if not 1 <= options.limit <= 100:
             raise ValueError("Choose a limit from 1 to 100.")
@@ -79,7 +97,7 @@ def run(args: list[str], config: dict, call):
                     page_size=options.limit, **filters)
 
     if options.command in ("send", "reply"):
-        if config.get("allow_send") is not True:
+        if accounts[account].get("allow_send") is not True:
             raise ValueError("Email sending is disabled.")
         if _address(options.to) != options.to:
             raise ValueError("Use a single bare recipient address.")
